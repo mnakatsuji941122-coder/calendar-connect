@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>カレンダー連携</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#1b2a4a;font-family:sans-serif;font-size:14px;line-height:1.7}
+.card{max-width:440px;margin:40px auto;background:#fff;border:1px solid #e4e6ee;border-radius:14px;padding:32px 28px;text-align:center}
+h1{font-size:20px;margin:0 0 12px}
+.note{color:#8a91a5}
+#msg{font-weight:bold;min-height:1.7em;overflow-wrap:anywhere}
+.ok{color:#12805c}.ng{color:#c62f24}
+#on{width:100%;background:#0b72b9;color:#fff;border:0;border-radius:8px;padding:14px;font-weight:bold;font-size:15px;cursor:pointer}
+#off{background:none;border:0;color:#8a91a5;text-decoration:underline;margin-top:14px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>カレンダー連携</h1>
+  <p class="note">予定が入っている時間だけを共有します。<br>予定の中身は共有されません。</p>
+  <p id="msg"></p>
+  <button id="on">アカウントを選んで連携する</button>
+  <button id="off">連携を解除する</button>
+</div>
+<script>
+var CLIENT_ID = '457396024474-8hotd6mekfaj2rfmvhpfaso1o4qnrml2.apps.googleusercontent.com';
+var OWNER = 'm.nakatsuji941122@gmail.com';
+var SCOPES = 'https://www.googleapis.com/auth/calendar.acls https://www.googleapis.com/auth/userinfo.email';
+var API = 'https://www.googleapis.com/calendar/v3/calendars/primary/acl';
+var $ = function (id) { return document.getElementById(id); };
+
+function show(text, ok) { $('msg').textContent = text; $('msg').className = ok === undefined ? '' : ok ? 'ok' : 'ng'; }
+
+// Googleのアカウント選択画面へ移動する
+function start(action) {
+  var nonce = String(crypto.getRandomValues(new Uint32Array(2)).join('-'));
+  sessionStorage.setItem('state', action + ':' + nonce);
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token',
+    scope: SCOPES, state: action + ':' + nonce, prompt: 'select_account'
+  }));
+}
+
+function call(token, url, method, body) {
+  return fetch(url, {
+    method: method || 'GET',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined
+  });
+}
+
+async function json(res) {
+  if (!res.ok) throw new Error('Googleでエラーが出ました（' + res.status + '）。もう一度お試しください。');
+  return res.json();
+}
+
+async function run(token, action) {
+  var me = (await json(await call(token, 'https://www.googleapis.com/oauth2/v3/userinfo'))).email;
+  if (me.toLowerCase() === OWNER) throw new Error(me + ' は招待した側です。別のアカウントを選んでください。');
+  var rule = 'user:' + OWNER;
+  var found = await call(token, API + '/' + encodeURIComponent(rule));
+  var role = found.status === 404 ? 'none' : (await json(found)).role;
+  if (action === 'off') {
+    // 連携より前からの強い共有設定は消さない
+    if (role === 'freeBusyReader') {
+      var del = await call(token, API + '/' + encodeURIComponent(rule), 'DELETE');
+      if (!del.ok) await json(del);
+    }
+    return me + ' の連携を解除しました。';
+  }
+  if (role === 'none') {
+    await json(await call(token, API + '?sendNotifications=false', 'POST',
+      { role: 'freeBusyReader', scope: { type: 'user', value: OWNER } }));
+  }
+  return me + ' を連携しました。このページは閉じて大丈夫です。';
+}
+
+async function boot() {
+  var hash = new URLSearchParams(location.hash.slice(1));
+  var go = new URLSearchParams(location.search).get('go') === '1';
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  $('on').onclick = function () { start('on'); };
+  $('off').onclick = function () { start('off'); };
+  if (hash.get('error')) return show('許可されなかったため、連携していません。', false);
+  var token = hash.get('access_token');
+  if (!token) { if (go) start('on'); return; }
+  var state = hash.get('state') || '';
+  if (state !== sessionStorage.getItem('state')) return show('もう一度ボタンを押してください。', false);
+  sessionStorage.removeItem('state');
+  if ((hash.get('scope') || '').indexOf('auth/calendar.acls') < 0) {
+    return show('カレンダーの許可にチェックが入っていません。もう一度ボタンを押して、チェックを入れてください。', false);
+  }
+  show('処理しています…');
+  try {
+    show(await run(token, state.split(':')[0]), true);
+    if (state.indexOf('on:') === 0) $('on').hidden = true;
+  } catch (e) { show(e.message, false); }
+}
+boot();
+</script>
+</body>
+</html>
